@@ -1,124 +1,143 @@
 import React, { useState } from 'react';
-import QRCode from 'qrcode';
-import { jsPDF } from 'jspdf';
 import { Upload, RotateCcw, Download, Eye, Layers } from 'lucide-react';
 import { supabase } from '../utils/supabase';
-
-const DESIGN_WIDTH_PX = 816;
-const DESIGN_HEIGHT_PX = 264;
-
-const DEFAULT_QR_X_PX = 410.21;
-const DEFAULT_QR_Y_PX = 78.38;
-const DEFAULT_QR_SIZE_PX = 105.6;
+import {
+  DEFAULT_QR_SIZE_PX,
+  DEFAULT_QR_X_PX,
+  DEFAULT_QR_Y_PX,
+  DESIGN_HEIGHT_PX,
+  DESIGN_WIDTH_PX,
+  gerarPdfIngressosComMock,
+  obterConfigLayout,
+  salvarConfigLayout,
+} from '../utils/pdfIngressos';
+import {
+  enfileirarOperacao,
+  type EventoLocal,
+  gerarUuidLocal,
+  type IngressoLocal,
+  obterEventosCache,
+  obterIngressosCache,
+  salvarEventosCache,
+  salvarIngressosCache,
+} from '../utils/offlineSync';
 
 export function GeradorIngressos() {
+  const layoutSalvo = obterConfigLayout();
+
   const [nomeEvento, setNomeEvento] = useState('');
   const [quantidade, setQuantidade] = useState<number>(100);
-  const [mockBase64, setMockBase64] = useState<string | null>(null);
-  const [nomeArquivo, setNomeArquivo] = useState<string>('');
+  const [mockBase64, setMockBase64] = useState<string | null>(layoutSalvo.mockBase64);
+  const [nomeArquivo, setNomeArquivo] = useState<string>(
+    layoutSalvo.mockBase64 ? 'Arte salva no navegador' : ''
+  );
   const [gerando, setGerando] = useState(false);
 
-  const [qrXPx, setQrXPx] = useState<number>(DEFAULT_QR_X_PX);
-  const [qrYPx, setQrYPx] = useState<number>(DEFAULT_QR_Y_PX);
-  const [qrSizePx, setQrSizePx] = useState<number>(DEFAULT_QR_SIZE_PX);
+  const [qrXPx, setQrXPx] = useState<number>(layoutSalvo.qrXPx);
+  const [qrYPx, setQrYPx] = useState<number>(layoutSalvo.qrYPx);
+  const [qrSizePx, setQrSizePx] = useState<number>(layoutSalvo.qrSizePx);
 
   const handleUploadMock = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setNomeArquivo(file.name);
     const reader = new FileReader();
-    reader.onload = () => setMockBase64(reader.result as string);
+    reader.onload = () => {
+      const resultadoBase64 = reader.result as string;
+      setMockBase64(resultadoBase64);
+      salvarConfigLayout({
+        mockBase64: resultadoBase64,
+        qrXPx,
+        qrYPx,
+        qrSizePx,
+      });
+    };
     reader.readAsDataURL(file);
   };
 
   const gerarLoteEPDF = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!nomeEvento || quantidade < 1) return;
+    if (!nomeEvento.trim() || quantidade < 1) return;
     setGerando(true);
 
     try {
-      const { data: evento, error: errEvento } = await supabase
-        .from('eventos')
-        .insert({ nome: nomeEvento, quantidade_total: quantidade })
-        .select()
-        .single();
+      const eventoId = gerarUuidLocal();
+      const agoraIso = new Date().toISOString();
+      const semInternet = typeof navigator !== 'undefined' && !navigator.onLine;
 
-      if (errEvento) throw errEvento;
+      const novoEvento: EventoLocal = {
+        id: eventoId,
+        nome: nomeEvento.trim(),
+        data_evento: null,
+        quantidade_total: quantidade,
+        criado_em: agoraIso,
+        pendente_sync: semInternet,
+      };
 
-      const payloadIngressos = Array.from({ length: quantidade }, (_, idx) => ({
-        evento_id: evento.id,
+      const novosIngressos: IngressoLocal[] = Array.from({ length: quantidade }, (_, idx) => ({
+        id: gerarUuidLocal(),
+        evento_id: eventoId,
         numero_sequencial: idx + 1,
         status: 'disponivel',
+        validado_em: null,
+        pendente_sync: semInternet,
       }));
 
-      const { data: ingressosCriados, error: errIngressos } = await supabase
-        .from('ingressos')
-        .insert(payloadIngressos)
-        .select('id, numero_sequencial')
-        .order('numero_sequencial', { ascending: true });
+      // Salva imediatamente no cache local para o leitor offline reconhecer na hora
+      salvarEventosCache([novoEvento, ...obterEventosCache()]);
+      salvarIngressosCache([...obterIngressosCache(), ...novosIngressos]);
 
-      if (errIngressos || !ingressosCriados) throw errIngressos;
-
-      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-      const larguraIngressoMm = 190;
-      const alturaIngressoMm = (larguraIngressoMm * DESIGN_HEIGHT_PX) / DESIGN_WIDTH_PX;
-      const escalaMmPorPx = larguraIngressoMm / DESIGN_WIDTH_PX;
-
-      const margemXMm = 10;
-      const margemYMm = 12;
-      const espacoYMm = alturaIngressoMm + 6;
-      const ingressosPorPagina = 4;
-
-      const qrXMm = qrXPx * escalaMmPorPx;
-      const qrYMm = qrYPx * escalaMmPorPx;
-      const qrSizeMm = qrSizePx * escalaMmPorPx;
-
-      for (let i = 0; i < ingressosCriados.length; i++) {
-        const item = ingressosCriados[i];
-        const posicaoNaPagina = i % ingressosPorPagina;
-
-        if (i > 0 && posicaoNaPagina === 0) {
-          doc.addPage();
-        }
-
-        const offsetYMm = margemYMm + posicaoNaPagina * espacoYMm;
-
-        if (mockBase64) {
-          doc.addImage(mockBase64, 'PNG', margemXMm, offsetYMm, larguraIngressoMm, alturaIngressoMm);
-        } else {
-          doc.setDrawColor(203, 213, 225);
-          doc.rect(margemXMm, offsetYMm, larguraIngressoMm, alturaIngressoMm);
-          doc.setFontSize(13);
-          doc.text(nomeEvento, margemXMm + 6, offsetYMm + 12);
-        }
-
-        const qrDataUrl = await QRCode.toDataURL(item.id, {
-          width: 320,
-          margin: 1,
+      if (semInternet) {
+        enfileirarOperacao({
+          tipo: 'CRIAR_EVENTO_LOTE',
+          criadoEm: agoraIso,
+          evento: novoEvento,
+          ingressos: novosIngressos,
+        });
+      } else {
+        const { error: errEvento } = await supabase.from('eventos').insert({
+          id: novoEvento.id,
+          nome: novoEvento.nome,
+          data_evento: novoEvento.data_evento,
+          quantidade_total: novoEvento.quantidade_total,
+          criado_em: novoEvento.criado_em,
         });
 
-        doc.addImage(
-          qrDataUrl,
-          'PNG',
-          margemXMm + qrXMm,
-          offsetYMm + qrYMm,
-          qrSizeMm,
-          qrSizeMm
+        if (errEvento) throw errEvento;
+
+        const { error: errIngressos } = await supabase.from('ingressos').insert(
+          novosIngressos.map((item) => ({
+            id: item.id,
+            evento_id: item.evento_id,
+            numero_sequencial: item.numero_sequencial,
+            status: item.status,
+            validado_em: item.validado_em,
+          }))
         );
 
-        const numeroFormatado = `#${String(item.numero_sequencial).padStart(3, '0')}/${String(quantidade).padStart(3, '0')}`;
-        doc.setFontSize(8);
-        doc.setTextColor(40);
-        doc.text(
-          numeroFormatado,
-          margemXMm + qrXMm + qrSizeMm / 2,
-          offsetYMm + qrYMm + qrSizeMm + 3.2,
-          { align: 'center' }
-        );
+        if (errIngressos) throw errIngressos;
       }
 
-      doc.save(`ingressos-${nomeEvento.toLowerCase().replace(/\s+/g, '-')}.pdf`);
-      alert(`${quantidade} ingressos cadastrados e PDF gerado com sucesso!`);
+      const layoutAtual = {
+        mockBase64,
+        qrXPx,
+        qrYPx,
+        qrSizePx,
+      };
+      salvarConfigLayout(layoutAtual);
+
+      await gerarPdfIngressosComMock({
+        nomeEvento: novoEvento.nome,
+        totalReferencia: quantidade,
+        ingressos: novosIngressos,
+        layout: layoutAtual,
+      });
+
+      alert(
+        semInternet
+          ? `${quantidade} ingressos salvos localmente (serão enviados ao banco ao reconectar) e PDF gerado!`
+          : `${quantidade} ingressos cadastrados e PDF gerado com sucesso!`
+      );
     } catch (error) {
       console.error(error);
       alert('Erro ao gerar lote de ingressos.');
@@ -219,8 +238,14 @@ export function GeradorIngressos() {
                 setQrXPx(DEFAULT_QR_X_PX);
                 setQrYPx(DEFAULT_QR_Y_PX);
                 setQrSizePx(DEFAULT_QR_SIZE_PX);
+                salvarConfigLayout({
+                  mockBase64,
+                  qrXPx: DEFAULT_QR_X_PX,
+                  qrYPx: DEFAULT_QR_Y_PX,
+                  qrSizePx: DEFAULT_QR_SIZE_PX,
+                });
               }}
-              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
+              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
             >
               <RotateCcw className="w-3 h-3" />
               Padrão Canva
@@ -236,7 +261,11 @@ export function GeradorIngressos() {
                 type="number"
                 step="0.1"
                 value={qrXPx}
-                onChange={(e) => setQrXPx(Number(e.target.value))}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setQrXPx(val);
+                  salvarConfigLayout({ mockBase64, qrXPx: val, qrYPx, qrSizePx });
+                }}
                 className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-sm text-slate-900"
               />
             </div>
@@ -248,7 +277,11 @@ export function GeradorIngressos() {
                 type="number"
                 step="0.1"
                 value={qrYPx}
-                onChange={(e) => setQrYPx(Number(e.target.value))}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setQrYPx(val);
+                  salvarConfigLayout({ mockBase64, qrXPx, qrYPx: val, qrSizePx });
+                }}
                 className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-sm text-slate-900"
               />
             </div>
@@ -260,7 +293,11 @@ export function GeradorIngressos() {
                 type="number"
                 step="0.1"
                 value={qrSizePx}
-                onChange={(e) => setQrSizePx(Number(e.target.value))}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setQrSizePx(val);
+                  salvarConfigLayout({ mockBase64, qrXPx, qrYPx, qrSizePx: val });
+                }}
                 className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-sm text-slate-900"
               />
             </div>
@@ -288,7 +325,6 @@ export function GeradorIngressos() {
             <span className="text-[11px] text-slate-400">4 por folha A4</span>
           </div>
 
-          {/* Container na proporção exata 816 / 264 */}
           <div
             className="relative w-full overflow-hidden rounded-lg border border-slate-200 bg-slate-100"
             style={{ aspectRatio: `${DESIGN_WIDTH_PX} / ${DESIGN_HEIGHT_PX}` }}
@@ -305,7 +341,6 @@ export function GeradorIngressos() {
               </div>
             )}
 
-            {/* Marcador exato do QR Code */}
             <div
               style={{
                 left: `${leftPercent}%`,
@@ -336,7 +371,8 @@ export function GeradorIngressos() {
             </div>
           </div>
           <span className="text-sm font-semibold text-slate-900">
-            {Math.max(1, Math.ceil((quantidade || 1) / 4))} {Math.ceil((quantidade || 1) / 4) === 1 ? 'folha' : 'folhas'}
+            {Math.max(1, Math.ceil((quantidade || 1) / 4))}{' '}
+            {Math.ceil((quantidade || 1) / 4) === 1 ? 'folha' : 'folhas'}
           </span>
         </div>
       </div>
