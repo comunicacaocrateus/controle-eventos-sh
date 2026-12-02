@@ -8,6 +8,8 @@ export const DEFAULT_QR_X_PX = 410.21;
 export const DEFAULT_QR_Y_PX = 78.38;
 export const DEFAULT_QR_SIZE_PX = 105.6;
 
+export const INGRESSOS_POR_FOLHA = 5;
+
 export interface ConfigLayoutIngresso {
   mockBase64: string | null;
   qrXPx: number;
@@ -80,15 +82,19 @@ export async function gerarPdfIngressosComMock(params: {
     sufixoArquivo,
   } = params;
 
+  // Folha A4 retrato: 210mm x 297mm
+  // 5 ingressos por folha com largura de 168mm -> altura proporcional = 54.35mm
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  const larguraIngressoMm = 190;
+  const larguraIngressoMm = 168;
   const alturaIngressoMm = (larguraIngressoMm * DESIGN_HEIGHT_PX) / DESIGN_WIDTH_PX;
   const escalaMmPorPx = larguraIngressoMm / DESIGN_WIDTH_PX;
 
-  const margemXMm = 10;
-  const margemYMm = 12;
-  const espacoYMm = alturaIngressoMm + 6;
-  const ingressosPorPagina = 4;
+  const margemXMm = (210 - larguraIngressoMm) / 2; // 21mm centralizado na folha A4
+  const espacoEntreMm = 2.5;
+  const alturaBlocoTotalMm =
+    INGRESSOS_POR_FOLHA * alturaIngressoMm + (INGRESSOS_POR_FOLHA - 1) * espacoEntreMm;
+  const margemYMm = Math.max(6, (297 - alturaBlocoTotalMm) / 2);
+  const passoYMm = alturaIngressoMm + espacoEntreMm;
 
   const qrXMm = layout.qrXPx * escalaMmPorPx;
   const qrYMm = layout.qrYPx * escalaMmPorPx;
@@ -97,13 +103,13 @@ export async function gerarPdfIngressosComMock(params: {
 
   for (let i = 0; i < ingressos.length; i++) {
     const item = ingressos[i];
-    const posicaoNaPagina = i % ingressosPorPagina;
+    const posicaoNaPagina = i % INGRESSOS_POR_FOLHA;
 
     if (i > 0 && posicaoNaPagina === 0) {
       doc.addPage();
     }
 
-    const offsetYMm = margemYMm + posicaoNaPagina * espacoYMm;
+    const offsetYMm = margemYMm + posicaoNaPagina * passoYMm;
 
     if (layout.mockBase64) {
       doc.addImage(
@@ -117,9 +123,9 @@ export async function gerarPdfIngressosComMock(params: {
     } else {
       doc.setDrawColor(203, 213, 225);
       doc.rect(margemXMm, offsetYMm, larguraIngressoMm, alturaIngressoMm);
-      doc.setFontSize(12);
+      doc.setFontSize(11);
       doc.setTextColor(30);
-      doc.text(nomeEvento, margemXMm + 6, offsetYMm + 12);
+      doc.text(nomeEvento, margemXMm + 5, offsetYMm + 10);
     }
 
     const qrDataUrl = await QRCode.toDataURL(item.id, {
@@ -139,12 +145,12 @@ export async function gerarPdfIngressosComMock(params: {
     const numeroFormatado = `#${String(item.numero_sequencial).padStart(3, '0')}/${String(
       totalReferencia
     ).padStart(3, '0')}`;
-    doc.setFontSize(8);
+    doc.setFontSize(7.5);
     doc.setTextColor(40);
     doc.text(
       numeroFormatado,
       margemXMm + qrXMm + qrSizeMm / 2,
-      offsetYMm + qrYMm + qrSizeMm + 3.2,
+      offsetYMm + qrYMm + qrSizeMm + 2.8,
       { align: 'center' }
     );
   }

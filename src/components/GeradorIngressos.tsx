@@ -8,6 +8,7 @@ import {
   DESIGN_HEIGHT_PX,
   DESIGN_WIDTH_PX,
   gerarPdfIngressosComMock,
+  INGRESSOS_POR_FOLHA,
   obterConfigLayout,
   salvarConfigLayout,
 } from '../utils/pdfIngressos';
@@ -367,12 +368,14 @@ export function GeradorIngressos() {
             </div>
             <div>
               <p className="text-xs font-medium text-slate-900">Páginas no PDF A4</p>
-              <p className="text-[11px] text-slate-500">4 ingressos por página</p>
+              <p className="text-[11px] text-slate-500">
+                Até {INGRESSOS_POR_FOLHA} ingressos por página
+              </p>
             </div>
           </div>
           <span className="text-sm font-semibold text-slate-900">
-            {Math.max(1, Math.ceil((quantidade || 1) / 4))}{' '}
-            {Math.ceil((quantidade || 1) / 4) === 1 ? 'folha' : 'folhas'}
+            {Math.max(1, Math.ceil((quantidade || 1) / INGRESSOS_POR_FOLHA))}{' '}
+            {Math.ceil((quantidade || 1) / INGRESSOS_POR_FOLHA) === 1 ? 'folha' : 'folhas'}
           </span>
         </div>
       </div>
