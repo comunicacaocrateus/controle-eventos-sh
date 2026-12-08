@@ -1,6 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import QRCode from 'qrcode';
-import { jsPDF } from 'jspdf';
 import {
   Calendar,
   CheckCircle2,
@@ -11,6 +9,7 @@ import {
   RefreshCw,
   RotateCcw,
   Trash2,
+  Upload,
   Users,
   Wifi,
   WifiOff,
@@ -29,12 +28,16 @@ import {
   salvarIngressosCache,
   sincronizarComBanco,
 } from '../utils/offlineSync';
-
-const DESIGN_WIDTH_PX = 816;
-const DESIGN_HEIGHT_PX = 264;
-const DEFAULT_QR_X_PX = 410.21;
-const DEFAULT_QR_Y_PX = 78.38;
-const DEFAULT_QR_SIZE_PX = 105.6;
+import {
+  type ConfigLayoutIngresso,
+  DEFAULT_QR_SIZE_PX,
+  DEFAULT_QR_X_PX,
+  DEFAULT_QR_Y_PX,
+  gerarPdfIngressosComMock,
+  INGRESSOS_POR_FOLHA,
+  obterConfigLayout,
+  salvarConfigLayout,
+} from '../utils/pdfIngressos';
 
 export function EventosPresenca() {
   const [eventos, setEventos] = useState<EventoLocal[]>([]);
@@ -59,9 +62,19 @@ export function EventosPresenca() {
   const [qtdForm, setQtdForm] = useState<number>(100);
   const [salvandoEvento, setSalvandoEvento] = useState(false);
 
-  // Lote extra
+  // Lote extra + molde igual ao gerador
+  const layoutInicial = obterConfigLayout();
   const [qtdExtra, setQtdExtra] = useState<number>(50);
   const [gerandoExtra, setGerandoExtra] = useState(false);
+  const [mockExtraBase64, setMockExtraBase64] = useState<string | null>(
+    layoutInicial.mockBase64
+  );
+  const [nomeArquivoExtra, setNomeArquivoExtra] = useState<string>(
+    layoutInicial.mockBase64 ? 'Molde salvo no navegador' : ''
+  );
+  const [qrExtraX, setQrExtraX] = useState<number>(layoutInicial.qrXPx);
+  const [qrExtraY, setQrExtraY] = useState<number>(layoutInicial.qrYPx);
+  const [qrExtraSize, setQrExtraSize] = useState<number>(layoutInicial.qrSizePx);
 
   const atualizarContadorPendencias = () => {
     setPendenciasCount(obterFilaPendente().length);
@@ -172,6 +185,24 @@ export function EventosPresenca() {
     }
   }, [eventoSelecionado]);
 
+  const handleUploadMoldeExtra = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setNomeArquivoExtra(file.name);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const base64 = reader.result as string;
+      setMockExtraBase64(base64);
+      salvarConfigLayout({
+        mockBase64: base64,
+        qrXPx: qrExtraX,
+        qrYPx: qrExtraY,
+        qrSizePx: qrExtraSize,
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
   const abrirNovoEvento = () => {
     setModoForm('criar');
     setEventoEditandoId(null);
@@ -191,55 +222,6 @@ export function EventosPresenca() {
   const fecharForm = () => {
     setModoForm(null);
     setEventoEditandoId(null);
-  };
-
-  const gerarPdfLote = async (
-    nomeDoEvento: string,
-    totalReferencia: number,
-    listaIngressos: Pick<IngressoLocal, 'id' | 'numero_sequencial'>[]
-  ) => {
-    const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-    const larguraIngressoMm = 190;
-    const alturaIngressoMm = (larguraIngressoMm * DESIGN_HEIGHT_PX) / DESIGN_WIDTH_PX;
-    const escalaMmPorPx = larguraIngressoMm / DESIGN_WIDTH_PX;
-
-    const margemXMm = 10;
-    const margemYMm = 12;
-    const espacoYMm = alturaIngressoMm + 6;
-    const ingressosPorPagina = 4;
-
-    const qrXMm = DEFAULT_QR_X_PX * escalaMmPorPx;
-    const qrYMm = DEFAULT_QR_Y_PX * escalaMmPorPx;
-    const qrSizeMm = DEFAULT_QR_SIZE_PX * escalaMmPorPx;
-
-    for (let i = 0; i < listaIngressos.length; i++) {
-      const item = listaIngressos[i];
-      const posicaoNaPagina = i % ingressosPorPagina;
-
-      if (i > 0 && posicaoNaPagina === 0) {
-        doc.addPage();
-      }
-
-      const offsetYMm = margemYMm + posicaoNaPagina * espacoYMm;
-      doc.setDrawColor(203, 213, 225);
-      doc.rect(margemXMm, offsetYMm, larguraIngressoMm, alturaIngressoMm);
-      doc.setFontSize(12);
-      doc.setTextColor(30);
-      doc.text(nomeDoEvento, margemXMm + 6, offsetYMm + 12);
-
-      const qrDataUrl = await QRCode.toDataURL(item.id, { width: 320, margin: 1 });
-      doc.addImage(qrDataUrl, 'PNG', margemXMm + qrXMm, offsetYMm + qrYMm, qrSizeMm, qrSizeMm);
-
-      const numeroFormatado = `#${String(item.numero_sequencial).padStart(3, '0')}/${String(
-        totalReferencia
-      ).padStart(3, '0')}`;
-      doc.setFontSize(8);
-      doc.text(numeroFormatado, margemXMm + qrXMm + qrSizeMm / 2, offsetYMm + qrYMm + qrSizeMm + 3.2, {
-        align: 'center',
-      });
-    }
-
-    doc.save(`ingressos-${nomeDoEvento.toLowerCase().replace(/\s+/g, '-')}.pdf`);
   };
 
   const salvarEvento = async (e: React.FormEvent) => {
@@ -461,12 +443,36 @@ export function EventosPresenca() {
         await carregarIngressos(eventoSelecionado);
       }
 
-      const baixarPdf = window.confirm(
-        `${novosIngressos.length} novos ingressos adicionados a "${eventoAtual.nome}". Deseja baixar o PDF desse lote extra?`
+      const layoutParaPdf: ConfigLayoutIngresso = {
+        mockBase64: mockExtraBase64,
+        qrXPx: qrExtraX,
+        qrYPx: qrExtraY,
+        qrSizePx: qrExtraSize,
+      };
+      salvarConfigLayout(layoutParaPdf);
+
+      const inicioSeq = novosIngressos[0].numero_sequencial;
+      const fimSeq = novosIngressos[novosIngressos.length - 1].numero_sequencial;
+
+      await gerarPdfIngressosComMock({
+        nomeEvento: eventoAtual.nome,
+        totalReferencia: novaQuantidadeTotal,
+        ingressos: novosIngressos,
+        layout: layoutParaPdf,
+        sufixoArquivo: `lote-${String(inicioSeq).padStart(3, '0')}-a-${String(
+          fimSeq
+        ).padStart(3, '0')}`,
+      });
+
+      alert(
+        `${novosIngressos.length} ingressos (#${String(inicioSeq).padStart(
+          3,
+          '0'
+        )} ao #${String(fimSeq).padStart(
+          3,
+          '0'
+        )}) gerados com o molde e PDF de ${INGRESSOS_POR_FOLHA} por folha baixado!`
       );
-      if (baixarPdf) {
-        await gerarPdfLote(eventoAtual.nome, novaQuantidadeTotal, novosIngressos);
-      }
     } catch (err) {
       console.error(err);
       alert('Erro ao adicionar lote extra.');
@@ -546,6 +552,8 @@ export function EventosPresenca() {
   const totalIngressos = ingressos.length;
   const percentualPresenca =
     totalIngressos > 0 ? Math.round((totalPresentes / totalIngressos) * 100) : 0;
+  const proximoNumeroSequencial =
+    ingressos.length > 0 ? Math.max(...ingressos.map((i) => i.numero_sequencial)) + 1 : 1;
 
   const ingressosFiltrados = ingressos.filter((item) => {
     if (filtroStatus === 'todos') return true;
@@ -597,7 +605,7 @@ export function EventosPresenca() {
           <div>
             <h2 className="text-lg font-semibold text-slate-900">Eventos e Lista de Presença</h2>
             <p className="text-xs text-slate-500">
-              Gerencie eventos, emita lotes extras e acompanhe quantos ingressos já entraram.
+              Gerencie eventos, emita lotes extras com o molde e acompanhe quem já entrou.
             </p>
           </div>
 
@@ -827,35 +835,139 @@ export function EventosPresenca() {
             </div>
           </div>
 
+          {/* Bloco de Lote Extra no mesmo esquema do gerador (molde + 5 por página + sequência) */}
           <form
             onSubmit={adicionarLoteExtra}
-            className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs flex flex-wrap items-center justify-between gap-3"
+            className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-4"
           >
-            <div>
-              <p className="text-sm font-semibold text-slate-900">Emitir Lote Extra</p>
-              <p className="text-xs text-slate-500">
-                Gera novos ingressos numerados na sequência sem alterar os já emitidos.
-              </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">
+                  Adicionar Lote Extra ({INGRESSOS_POR_FOLHA} por folha A4)
+                </p>
+                <p className="text-xs text-slate-500">
+                  Inicia automaticamente na sequência{' '}
+                  <strong className="font-mono text-slate-700">
+                    #{String(proximoNumeroSequencial).padStart(3, '0')}
+                  </strong>{' '}
+                  e gera o PDF usando o molde escolhido.
+                </p>
+              </div>
+              <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">
+                {Math.max(1, Math.ceil((qtdExtra || 1) / INGRESSOS_POR_FOLHA))}{' '}
+                {Math.ceil((qtdExtra || 1) / INGRESSOS_POR_FOLHA) === 1 ? 'folha' : 'folhas'}
+              </span>
             </div>
 
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                min={1}
-                max={2000}
-                value={qtdExtra}
-                onChange={(e) => setQtdExtra(Number(e.target.value))}
-                className="w-24 px-3 py-1.5 border border-slate-300 rounded-lg text-sm"
-              />
-              <button
-                type="submit"
-                disabled={gerandoExtra}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-lg transition disabled:opacity-50 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                {gerandoExtra ? 'Adicionando...' : 'Adicionar Lote'}
-              </button>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Quantidade de Novos Ingressos
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={2000}
+                  required
+                  value={qtdExtra}
+                  onChange={(e) => setQtdExtra(Number(e.target.value))}
+                  className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Arquivo do Molde (PNG ou JPG)
+                </label>
+                <label className="flex items-center justify-between px-3.5 py-2 border border-dashed border-slate-300 rounded-lg bg-slate-50/70 hover:bg-slate-50 cursor-pointer transition">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Upload className="w-4 h-4 text-slate-600 shrink-0" />
+                    <span className="text-xs sm:text-sm font-medium text-slate-700 truncate">
+                      {nomeArquivoExtra || 'Selecionar arte do ingresso'}
+                    </span>
+                  </div>
+                  <span className="text-xs font-medium px-2.5 py-1 bg-white border border-slate-200 rounded-md text-slate-700 shrink-0 ml-2">
+                    Procurar
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/png, image/jpeg"
+                    onChange={handleUploadMoldeExtra}
+                    className="hidden"
+                  />
+                </label>
+              </div>
             </div>
+
+            <div className="p-3.5 bg-slate-50 rounded-lg border border-slate-200/80 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-700">
+                  Calibragem do QR Code (base 816×264 px)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQrExtraX(DEFAULT_QR_X_PX);
+                    setQrExtraY(DEFAULT_QR_Y_PX);
+                    setQrExtraSize(DEFAULT_QR_SIZE_PX);
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Padrão Canva
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    Eixo X (px)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={qrExtraX}
+                    onChange={(e) => setQrExtraX(Number(e.target.value))}
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    Eixo Y (px)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={qrExtraY}
+                    onChange={(e) => setQrExtraY(Number(e.target.value))}
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    Tamanho (px)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={qrExtraSize}
+                    onChange={(e) => setQrExtraSize(Number(e.target.value))}
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-sm"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={gerandoExtra}
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium rounded-lg transition disabled:opacity-50 cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              {gerandoExtra
+                ? 'Gerando lote extra e PDF...'
+                : 'Adicionar Lote e Baixar PDF com Molde'}
+            </button>
           </form>
 
           <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
